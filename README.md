@@ -1,3 +1,9 @@
+> **Bhron's fork.** This is [apw](https://github.com/bendews/apw) by Ben Dews with one fix: the hidden browser runs from
+> its own copy of the app, so your regular browser (for example Chrome) still opens from its Dock icon while apw runs.
+> Install it with `brew install bhron-llc/tap/apw` from
+> [Bhron's Homebrew tap](https://github.com/Bhron-LLC/homebrew-tap). The fix is proposed upstream in
+> [bendews/apw#83](https://github.com/bendews/apw/pull/83). Everything below is the original README.
+
 <div align="center">
   <a href="https://github.com/bendews/apw">
     <img src="icon.png" alt="Logo" width="80" height="80">

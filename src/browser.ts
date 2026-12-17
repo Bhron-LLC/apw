@@ -113,21 +113,39 @@ function buildExtension(config: { port: number; token: string }): void {
   );
 }
 
+function readFile(path: string): string | undefined {
+  try {
+    return Deno.readTextFileSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
 // macOS LaunchServices treats every process started from an app bundle as an instance of that app. A Dock click or
 // `open -a` on the browser is sent to an instance that is already running, so the headless instance at the same path
 // receives it and opens an invisible window, and the user's own browser never appears. Running the headless instance
 // from a private clone of the bundle makes it a separate app to LaunchServices, so the user's browser opens normally.
-// An APFS clone shares storage with the original and keeps the code signature. It is made again on every launch (it
-// takes a fraction of a second): the browser's own updater can find the clone and update it in place, so an old clone
-// may no longer match the browser the user has. If the bundle cannot be cloned (for example, it is on another volume),
-// use the original binary as before.
+// An APFS clone shares storage with the original and keeps the code signature. Once the clone has run, macOS App
+// Management protects it and may block (and notify about) changes to it, so it is reused while it matches the browser
+// (the browser's own updater can find the clone and keep it current) and replaced only when it doesn't. If replacing
+// fails, the existing clone is used. If the bundle cannot be cloned at all (for example, it is on another volume), use
+// the original binary as before.
 async function managedBinary(browser: Browser): Promise<string> {
   const parent = `${BROWSER_PROFILE_PATH}/apps`;
   const name = browser.app.split("/").at(-1)!;
   const target = `${parent}/${name}`;
   const executable = browser.bin.slice(browser.app.length);
+  const plist = "/Contents/Info.plist";
+  const current = readFile(`${browser.app}${plist}`);
+  const existing = exists(`${target}${executable}`) ? `${target}${executable}` : undefined;
+  if (existing && current && current === readFile(`${target}${plist}`)) return existing;
+
   Deno.mkdirSync(parent, { recursive: true });
   const fallback = (reason: string) => {
+    if (existing && exists(existing)) {
+      console.warn(`[apw] could not refresh ${target} (${reason}); using it as is`);
+      return existing;
+    }
     console.warn(`[apw] using ${browser.bin} directly (${reason}); a Dock click may not open ${browser.name} windows`);
     return browser.bin;
   };
@@ -135,16 +153,20 @@ async function managedBinary(browser: Browser): Promise<string> {
   if (Deno.statSync(browser.app).dev !== Deno.statSync(parent).dev) return fallback("browser is on another volume");
 
   const staging = `${parent}/.${name}.${Deno.pid}`;
-  remove(staging);
-  const { success } = await new Deno.Command("/bin/cp", { args: ["-cR", browser.app, staging], stderr: "null" })
-    .output();
-  if (!success || !exists(`${staging}${executable}`)) {
+  try {
     remove(staging);
-    return fallback("could not clone the app bundle");
+    const { success } = await new Deno.Command("/bin/cp", { args: ["-cR", browser.app, staging], stderr: "null" })
+      .output();
+    if (!success || !exists(`${staging}${executable}`)) throw new Error("could not clone the app bundle");
+    remove(target);
+    Deno.renameSync(staging, target);
+    return `${target}${executable}`;
+  } catch (error) {
+    try {
+      remove(staging);
+    } catch { /* ignore */ }
+    return fallback((error as Error).message);
   }
-  remove(target);
-  Deno.renameSync(staging, target);
-  return `${target}${executable}`;
 }
 
 export function installedBrowsers(): Browser[] {
@@ -218,7 +240,9 @@ export async function launchBrowser(
     await loadExtension(port);
     return child;
   } catch (error) {
-    child.kill("SIGTERM");
+    try {
+      child.kill("SIGTERM");
+    } catch { /* already exited */ }
     throw error;
   }
 }
